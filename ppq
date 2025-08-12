@@ -1,0 +1,147 @@
+#!/bin/bash
+# ppq — ppq.ai CLI (single-line box; Enter=send, Ctrl+C=cancel)
+
+API_KEY=""
+BASE_URL="https://api.ppq.ai"
+MODEL="qwen3-coder"
+
+set -euo pipefail
+
+cleanup() {
+  tput cnorm 2>/dev/null || true
+  stty sane 2>/dev/null || true
+}
+# Proper traps: Ctrl+C exits 130, EXIT always restores terminal
+trap 'cleanup; exit 130' INT
+trap cleanup EXIT
+
+show_banner() {
+  # Print EXACT ASCII provided (no color)
+  cat <<'BANNER'
+                                                                                              
+                                                                                              
+                                                                                        iiii  
+                                                                                       i::::i 
+                                                                                        iiii  
+                                                                                              
+ppppp   ppppppppp   ppppp   ppppppppp      qqqqqqqqq   qqqqq          aaaaaaaaaaaaa   iiiiiii 
+p::::ppp:::::::::p  p::::ppp:::::::::p    q:::::::::qqq::::q          a::::::::::::a  i:::::i 
+p:::::::::::::::::p p:::::::::::::::::p  q:::::::::::::::::q          aaaaaaaaa:::::a  i::::i 
+pp::::::ppppp::::::ppp::::::ppppp::::::pq::::::qqqqq::::::qq                   a::::a  i::::i 
+ p:::::p     p:::::p p:::::p     p:::::pq:::::q     q:::::q             aaaaaaa:::::a  i::::i 
+ p:::::p     p:::::p p:::::p     p:::::pq:::::q     q:::::q           aa::::::::::::a  i::::i 
+ p:::::p     p:::::p p:::::p     p:::::pq:::::q     q:::::q          a::::aaaa::::::a  i::::i 
+ p:::::p    p::::::p p:::::p    p::::::pq::::::q    q:::::q         a::::a    a:::::a  i::::i 
+ p:::::ppppp:::::::p p:::::ppppp:::::::pq:::::::qqqqq:::::q         a::::a    a:::::a i::::::i
+ p::::::::::::::::p  p::::::::::::::::p  q::::::::::::::::q  ...... a:::::aaaa::::::a i::::::i
+ p::::::::::::::pp   p::::::::::::::pp    qq::::::::::::::q  .::::.  a::::::::::aa:::ai::::::i
+ p::::::pppppppp     p::::::pppppppp        qqqqqqqq::::::q  ......   aaaaaaaaaa  aaaaiiiiiiii
+ p:::::p             p:::::p                        q:::::q                                   
+ p:::::p             p:::::p                        q:::::q                                   
+p:::::::p           p:::::::p                      q:::::::q                                  
+p:::::::p           p:::::::p                      q:::::::q                                  
+p:::::::p           p:::::::p                      q:::::::q                                  
+ppppppppp           ppppppppp                      qqqqqqqqq                                  
+                                                                                              
+BANNER
+}
+
+# Single-line input box printed AFTER whatever is already on screen
+box_input() {
+  local cols inner w
+  cols=$(tput cols 2>/dev/null || echo 100)
+  w=$(( cols - 8 ))
+  (( w < 50 )) && w=50
+  (( w > 120 )) && w=120
+  inner=$(( w - 2 ))   # total width between borders
+
+  local top="╭$(printf '─%.0s' $(seq 1 $((w-2))))╮"
+  local mid_left="│ "
+  local mid_right=" │"
+  local bottom="╰$(printf '─%.0s' $(seq 1 $((w-2))))╯"
+
+  echo "$top"
+
+  # Type on the line, then overwrite it to hide the typed text in the box
+  local buf
+  printf "%s" "$mid_left"
+  IFS= read -re buf || true     # Enter submits; Ctrl+C handled by trap
+
+  # Redraw the middle line WITHOUT the buffer (erase what was echoed)
+  printf '\r'                    # go to line start
+  printf "%s%*s%s\n" "$mid_left" $((inner-2)) "" "$mid_right"
+
+  echo "$bottom"
+
+  # Show user's message BELOW the box, dim grey
+  if [[ -n "$buf" ]]; then
+    printf "\e[90mYou:\e[0m \e[2m%s\e[0m\n" "$buf"
+  fi
+
+  REPLY="$buf"
+}
+
+json_escape() {
+  local s=$1
+  s=${s//\\/\\\\}; s=${s//\"/\\\"}
+  s=${s//$'\t'/\\t}; s=${s//$'\r'/}
+  s=${s//$'\n'/\\n}
+  printf '%s' "$s"
+}
+
+main() {
+  [[ -z "${API_KEY:-}" ]] && { echo "ERROR: API_KEY is empty." >&2; exit 1; }
+
+  clear
+  show_banner
+  echo
+
+  # Tips printed once (above the box)
+  printf "\e[2mTips for getting started:\e[0m\n"
+  printf "  1. Ask questions, edit files, or run commands.\n"
+  printf "  2. Be specific for the best results.\n"
+  printf "  3. ./help for more information.\n\n"
+
+  # If an arg is provided, use it; else show the box
+  local USER_MESSAGE="${1-}"
+  if [[ -z "$USER_MESSAGE" ]]; then
+    box_input
+    USER_MESSAGE="$REPLY"
+  fi
+
+  # Cancelled or empty -> exit quietly
+  if [[ -z "$USER_MESSAGE" ]]; then
+    echo "Cancelled."
+    return 0
+  fi
+
+  local PAYLOAD
+  PAYLOAD=$(cat <<JSON
+{
+  "model": "$MODEL",
+  "messages": [
+    {"role": "user", "content": "$(json_escape "$USER_MESSAGE")"}
+  ]
+}
+JSON
+)
+
+  echo
+  echo -e "\e[2m→ Sending to $MODEL …\e[0m"
+  if command -v jq >/dev/null 2>&1; then
+    curl -sS "$BASE_URL/chat/completions" \
+      -H "Authorization: Bearer $API_KEY" \
+      -H "Content-Type: application/json" \
+      -d "$PAYLOAD" | jq -r '.choices[0].message.content // .'
+  else
+    echo "Note: jq not found; showing raw response." >&2
+    curl -sS "$BASE_URL/chat/completions" \
+      -H "Authorization: Bearer $API_KEY" \
+      -H "Content-Type: application/json" \
+      -d "$PAYLOAD"
+  fi
+  echo
+}
+
+main "$@"
+
